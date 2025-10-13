@@ -1,13 +1,14 @@
 <?php
 /**
- * Copyright © Magento, Inc. All rights reserved.
- * See COPYING.txt for license details.
+ * Copyright 2024 Adobe
+ * All Rights Reserved.
  */
 namespace Magento\LayeredNavigation\Block;
 
-use Magento\Framework\View\Element\Template;
-use Magento\Catalog\Model\ResourceModel\Product\Collection;
 use Magento\Catalog\Block\Product\ProductList\Toolbar;
+use Magento\Catalog\Model\ResourceModel\Product\Collection;
+use Magento\Framework\App\Request\Http;
+use Magento\Framework\View\Element\Template;
 
 /**
  * Catalog layered navigation view block
@@ -23,8 +24,6 @@ class Navigation extends \Magento\Framework\View\Element\Template
     private const PRODUCT_LISTING_TOOLBAR_BLOCK = 'product_list_toolbar';
 
     /**
-     * Catalog layer
-     *
      * @var \Magento\Catalog\Model\Layer
      */
     protected $_catalogLayer;
@@ -122,7 +121,12 @@ class Navigation extends \Magento\Framework\View\Element\Template
      */
     public function canShowBlock()
     {
-        return $this->getLayer()->getCurrentCategory()->getDisplayMode() !== \Magento\Catalog\Model\Category::DM_PAGE
+        /** @var Http $request */
+        $request = $this->getRequest();
+        return (
+            $this->getLayer()->getCurrentCategory()->getDisplayMode() !== \Magento\Catalog\Model\Category::DM_PAGE
+            || $request->getRouteName() === 'catalogsearch'
+        )
             && $this->visibilityFlag->isEnabled($this->getLayer(), $this->getFilters());
     }
 
