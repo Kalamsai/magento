@@ -103,59 +103,15 @@ class DataProvider extends \Magento\Ui\DataProvider\AbstractDataProvider
             $this->loadedData[$rule->getId()] = $rule->getData();
             $labels = $rule->getStoreLabels();
             $this->loadedData[$rule->getId()]['store_labels'] = $labels;
-            $this->loadedData[$rule->getId()] = $this->normalizeDateFormat(
-                $this->loadedData[$rule->getId()]
-            );
         }
         $data = $this->dataPersistor->get('sale_rule');
         if (!empty($data)) {
             $rule = $this->collection->getNewEmptyItem();
             $rule->setData($data);
             $this->loadedData[$rule->getId()] = $rule->getData();
-            $this->loadedData[$rule->getId()] = $this->normalizeDateFormat(
-                $this->loadedData[$rule->getId()]
-            );
             $this->dataPersistor->clear('sale_rule');
         }
 
         return $this->loadedData;
-    }
-
-    /**
-     * Normalize date format by removing leading zeros from day and month
-     *
-     * @param array $data
-     * @return array
-     */
-    private function normalizeDateFormat(array $data): array
-    {
-        $dateFields = ['from_date', 'to_date'];
-        foreach ($dateFields as $field) {
-            if (isset($data[$field]) && $data[$field]) {
-                $data[$field] = $this->removeDateLeadingZeros($data[$field]);
-            }
-        }
-        return $data;
-    }
-
-    /**
-     * Remove leading zeros from date string (MM/DD/YYYY or DD/MM/YYYY format)
-     *
-     * @param string $dateString
-     * @return string
-     */
-    private function removeDateLeadingZeros(string $dateString): string
-    {
-        // Handle various date formats by splitting on common separators
-        $parts = preg_split('/[-\/\\.]/', $dateString);
-        if (count($parts) < 3) {
-            return $dateString;
-        }
-
-        // Remove leading zeros from each part, except the year
-        $parts[0] = ltrim($parts[0], '0') ?: '0';
-        $parts[1] = ltrim($parts[1], '0') ?: '0';
-
-        return implode('/', $parts);
     }
 }
