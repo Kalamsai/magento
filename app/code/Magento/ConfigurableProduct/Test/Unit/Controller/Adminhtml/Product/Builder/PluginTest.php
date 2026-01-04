@@ -80,8 +80,8 @@ class PluginTest extends TestCase
         );
         $this->requestMock = $this->createMock(Http::class);
         $this->productMock = $this->createPartialMock(
-            ProductTestHelper::class,
-            ['setTypeId', 'getAttributes', 'addData', 'setWebsiteIds']
+            Product::class,
+            ['setTypeId', 'getAttributes', 'addData', 'setWebsiteIds', 'getOrigData']
         );
         $this->attributeMock = $this->createPartialMock(
             Attribute::class,
