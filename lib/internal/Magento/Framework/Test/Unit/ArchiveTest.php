@@ -8,6 +8,8 @@ declare(strict_types=1);
 namespace Magento\Framework\Test\Unit;
 
 use Magento\Framework\Archive;
+use Magento\Framework\Archive\Tar;
+use Magento\Framework\Exception\LocalizedException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
@@ -38,6 +40,11 @@ class ArchiveTest extends TestCase
      */
     protected $unpacked;
 
+    /**
+     * @var string[]
+     */
+    private $temporaryDirectories = [];
+
     protected function setUp(): void
     {
         $this->archive = new Archive();
@@ -55,6 +62,10 @@ class ArchiveTest extends TestCase
             unlink($this->unpacked);
             $this->unpacked = null;
         }
+        foreach ($this->temporaryDirectories as $directory) {
+            $this->deleteDirectory($directory);
+        }
+        $this->temporaryDirectories = [];
     }
 
     /**
@@ -212,6 +223,40 @@ class ArchiveTest extends TestCase
         $this->assertStringStartsWith($this->destinationDir, $this->unpacked);
     }
 
+    public function testUnpackTarRejectsPathTraversal(): void
+    {
+        $directory = $this->createTemporaryDirectory();
+        $archivePath = $directory . '/archive.tar';
+        file_put_contents(
+            $archivePath,
+            $this->createTarEntry('../outside.txt', 'outside') . str_repeat("\0", Tar::TAR_BLOCK_SIZE * 2)
+        );
+
+        $this->expectException(LocalizedException::class);
+        try {
+            $this->archive->unpack($archivePath, $directory . '/destination/');
+        } finally {
+            $this->assertFileDoesNotExist($directory . '/outside.txt');
+        }
+    }
+
+    public function testUnpackTarRejectsSymlinkOutsideDestination(): void
+    {
+        $directory = $this->createTemporaryDirectory();
+        $archivePath = $directory . '/archive.tar';
+        file_put_contents(
+            $archivePath,
+            $this->createTarEntry('link', '', '2', '../outside.txt') . str_repeat("\0", Tar::TAR_BLOCK_SIZE * 2)
+        );
+
+        $this->expectException(LocalizedException::class);
+        try {
+            $this->archive->unpack($archivePath, $directory . '/destination/');
+        } finally {
+            $this->assertFileDoesNotExist($directory . '/destination/link');
+        }
+    }
+
     /**
      * @return array
      */
@@ -226,5 +271,66 @@ class ArchiveTest extends TestCase
             ['archive.tbz2', 'bz2'],
             ['archive.tbzip2', 'bz2']
         ];
+    }
+
+    private function createTemporaryDirectory(): string
+    {
+        $directory = sys_get_temp_dir() . '/magento-archive-' . uniqid('', true);
+        mkdir($directory, 0777, true);
+        $this->temporaryDirectories[] = $directory;
+
+        return $directory;
+    }
+
+    private function deleteDirectory(string $directory): void
+    {
+        if (!is_dir($directory)) {
+            return;
+        }
+
+        $iterator = new \RecursiveIteratorIterator(
+            new \RecursiveDirectoryIterator($directory, \FilesystemIterator::SKIP_DOTS),
+            \RecursiveIteratorIterator::CHILD_FIRST
+        );
+        foreach ($iterator as $fileInfo) {
+            if ($fileInfo->isDir() && !$fileInfo->isLink()) {
+                rmdir($fileInfo->getPathname());
+            } else {
+                unlink($fileInfo->getPathname());
+            }
+        }
+        rmdir($directory);
+    }
+
+    private function createTarEntry(string $name, string $data = '', string $type = '0', string $linkName = ''): string
+    {
+        $dataSize = $type === '0' ? strlen($data) : 0;
+        $header = str_pad($name, 100, "\0")
+            . str_pad('0000644', 8, "\0")
+            . str_pad('0000000', 8, "\0")
+            . str_pad('0000000', 8, "\0")
+            . str_pad(sprintf('%011o', $dataSize), 12, "\0")
+            . str_pad(sprintf('%011o', time()), 12, "\0")
+            . '        '
+            . $type
+            . str_pad($linkName, 100, "\0")
+            . 'ustar '
+            . str_repeat("\0", 2)
+            . str_repeat("\0", 32)
+            . str_repeat("\0", 32)
+            . str_repeat("\0", 8)
+            . str_repeat("\0", 8)
+            . str_repeat("\0", 155)
+            . str_repeat("\0", 12);
+
+        $checksum = 0;
+        for ($i = 0; $i < Tar::TAR_BLOCK_SIZE; $i++) {
+            $checksum += ord($header[$i]);
+        }
+        $header = substr_replace($header, sprintf('%06o' . "\0" . ' ', $checksum), 148, 8);
+
+        $paddingSize = (Tar::TAR_BLOCK_SIZE - ($dataSize % Tar::TAR_BLOCK_SIZE)) % Tar::TAR_BLOCK_SIZE;
+
+        return $header . $data . str_repeat("\0", $paddingSize);
     }
 }

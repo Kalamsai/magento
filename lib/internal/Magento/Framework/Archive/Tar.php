@@ -391,6 +391,7 @@ class Tar extends \Magento\Framework\Archive\AbstractArchive implements \Magento
     {
         $archiveReader = $this->_getReader();
         $list = [];
+        $destination = $this->_getDestinationPath($destination);
 
         while (!$archiveReader->eof()) {
             $header = $this->_extractFileHeader();
@@ -399,7 +400,7 @@ class Tar extends \Magento\Framework\Archive\AbstractArchive implements \Magento
                 continue;
             }
 
-            $currentFile = $destination . $header['name'];
+            $currentFile = $this->_getSafeUnpackPath($destination, $header['name']);
             $dirname = dirname($currentFile);
 
             if (in_array($header['type'], ["0", chr(0), ''])) {
@@ -427,11 +428,185 @@ class Tar extends \Magento\Framework\Archive\AbstractArchive implements \Magento
                 }
                 $list[] = $currentFile . '/';
             } elseif ($header['type'] == '2') {
+                $this->_validateSymlinkTarget($destination, $currentFile, $header['symlink']);
                 //we do not interrupt unpack process if symlink creation failed as symlinks are not so important
                 @symlink($header['symlink'], $currentFile);
             }
         }
         return $list;
+    }
+
+    /**
+     * Get a destination path for a tar entry after validating archive path containment.
+     *
+     * @param string $destination
+     * @param string $name
+     * @return string
+     * @throws \Magento\Framework\Exception\LocalizedException
+     */
+    protected function _getSafeUnpackPath($destination, $name)
+    {
+        $name = $name !== null ? str_replace('\\', '/', $name) : '';
+        if ($this->_isUnsafeArchivePath($name)) {
+            throw new \Magento\Framework\Exception\LocalizedException(
+                new \Magento\Framework\Phrase('Archive contains an invalid file path: %1', [$name])
+            );
+        }
+
+        $targetPath = $this->_normalizePath($destination . $name);
+        $destinationPath = $this->_normalizePath($destination);
+
+        if (!$targetPath || !$destinationPath || !$this->_isPathInDirectory($targetPath, $destinationPath)) {
+            throw new \Magento\Framework\Exception\LocalizedException(
+                new \Magento\Framework\Phrase('Archive file path is outside of the destination directory: %1', [$name])
+            );
+        }
+
+        return $targetPath;
+    }
+
+    /**
+     * Get a normalized destination directory path.
+     *
+     * @param string $destination
+     * @return string
+     */
+    protected function _getDestinationPath($destination)
+    {
+        $destination = $destination !== null ? str_replace('\\', '/', $destination) : '.';
+        if (!$this->_isAbsolutePath($destination) && !preg_match('/^[a-z]:/i', $destination)) {
+            $destination = getcwd() . '/' . $destination;
+        }
+
+        return rtrim($destination, '/') . '/';
+    }
+
+    /**
+     * Validate that a symlink target remains inside the extraction directory.
+     *
+     * @param string $destination
+     * @param string $linkPath
+     * @param string $linkTarget
+     * @return void
+     * @throws \Magento\Framework\Exception\LocalizedException
+     */
+    protected function _validateSymlinkTarget($destination, $linkPath, $linkTarget)
+    {
+        $linkTarget = $linkTarget !== null ? str_replace('\\', '/', $linkTarget) : '';
+        if ($this->_isUnsafeLinkTarget($linkTarget)) {
+            throw new \Magento\Framework\Exception\LocalizedException(
+                new \Magento\Framework\Phrase('Archive contains an invalid symlink target: %1', [$linkTarget])
+            );
+        }
+
+        if ($this->_isAbsolutePath($linkTarget)) {
+            $targetPath = $this->_normalizePath($linkTarget);
+        } else {
+            $targetPath = $this->_normalizePath(dirname($linkPath) . '/' . $linkTarget);
+        }
+
+        $destinationPath = $this->_normalizePath($destination);
+        if (!$targetPath || !$destinationPath || !$this->_isPathInDirectory($targetPath, $destinationPath)) {
+            throw new \Magento\Framework\Exception\LocalizedException(
+                new \Magento\Framework\Phrase(
+                    'Archive symlink target is outside of the destination directory: %1',
+                    [$linkTarget]
+                )
+            );
+        }
+    }
+
+    /**
+     * Check whether an archive member path must not be extracted.
+     *
+     * @param string $path
+     * @return bool
+     */
+    protected function _isUnsafeArchivePath($path)
+    {
+        if ($path === '' || strpos($path, "\0") !== false || $this->_isAbsolutePath($path)
+            || preg_match('/^[a-z][a-z0-9+.-]*:\/\//i', $path)
+            || preg_match('/^[a-z]:/i', $path)
+        ) {
+            return true;
+        }
+
+        $parts = explode('/', $path);
+        foreach ($parts as $part) {
+            if ($part === '..' || $part === '.') {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Check whether a symlink target must not be created.
+     *
+     * @param string $path
+     * @return bool
+     */
+    protected function _isUnsafeLinkTarget($path)
+    {
+        return $path === '' || strpos($path, "\0") !== false
+            || preg_match('/^[a-z][a-z0-9+.-]*:\/\//i', $path)
+            || preg_match('/^[a-z]:/i', $path);
+    }
+
+    /**
+     * Check whether a path is absolute.
+     *
+     * @param string $path
+     * @return bool
+     */
+    protected function _isAbsolutePath($path)
+    {
+        return strpos($path, '/') === 0;
+    }
+
+    /**
+     * Normalize a path without requiring it to exist on disk.
+     *
+     * @param string $path
+     * @return string|bool
+     */
+    protected function _normalizePath($path)
+    {
+        $path = str_replace('\\', '/', $path);
+        $isAbsolute = $this->_isAbsolutePath($path);
+        $parts = [];
+
+        foreach (explode('/', $path) as $part) {
+            if ($part === '' || $part === '.') {
+                continue;
+            }
+
+            if ($part === '..') {
+                if (empty($parts)) {
+                    return false;
+                }
+                array_pop($parts);
+                continue;
+            }
+
+            $parts[] = $part;
+        }
+
+        return ($isAbsolute ? '/' : '') . implode('/', $parts);
+    }
+
+    /**
+     * Check whether a normalized path is inside a normalized destination directory.
+     *
+     * @param string $path
+     * @param string $directory
+     * @return bool
+     */
+    protected function _isPathInDirectory($path, $directory)
+    {
+        $directory = rtrim($directory, '/');
+        return $path === $directory || strpos($path, $directory . '/') === 0;
     }
 
     /**
